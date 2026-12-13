@@ -38,7 +38,11 @@ type probeWorker struct {
 }
 
 func (w *probeWorker) Work(ctx context.Context, job *river.Job[probeArgs]) error {
-	time.Sleep(w.sleep)
+	select {
+	case <-time.After(w.sleep):
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 	w.got <- job.Args.N
 	return nil
 }
@@ -271,9 +275,20 @@ func TestSQLiteWriteWhileRiverRuns(t *testing.T) {
 			}
 		}
 
+		// Start writing once a job has finished, so River is completing jobs, and
+		// pace the writes over 1.5 s, so they span its next fetch and completions.
+		done := 0
+		select {
+		case <-got:
+			done++
+		case <-time.After(5 * time.Second):
+			t.Fatal("no job finished within 5 s")
+		}
 		runner := data.NewBunRunner(db, keepTx)
-		start := time.Now()
+		doneAtStart := done
+		var slowest time.Duration
 		for i := range 50 {
+			start := time.Now()
 			err := runner.Run(ctx, func(ctx context.Context, tx bun.IDB) (error, error) {
 				_, err := tx.NewRaw("INSERT INTO probe_writes (n) VALUES (?)", i).Exec(ctx)
 				return nil, err
@@ -281,11 +296,23 @@ func TestSQLiteWriteWhileRiverRuns(t *testing.T) {
 			if err != nil {
 				t.Fatalf("write %d: %v", i, err)
 			}
+			slowest = max(slowest, time.Since(start))
+		drain:
+			for {
+				select {
+				case <-got:
+					done++
+				default:
+					break drain
+				}
+			}
+			time.Sleep(30 * time.Millisecond)
 		}
-		if took := time.Since(start); took >= 5*time.Second {
-			t.Fatalf("50 writes took %s, want under 5 s", took)
-		} else {
-			t.Logf("50 writes took %s", took)
+		t.Logf("slowest write %s; jobs done: %d at the first write, %d after the last", slowest, doneAtStart, done)
+		// A write that waited 200 ms, one job's run, would mean River kept the one
+		// connection for the length of a job.
+		if slowest >= 200*time.Millisecond {
+			t.Fatalf("slowest write took %s, want under 200 ms", slowest)
 		}
 
 		var rows int
@@ -295,11 +322,11 @@ func TestSQLiteWriteWhileRiverRuns(t *testing.T) {
 		if rows != 50 {
 			t.Fatalf("got %d rows, want 50", rows)
 		}
-		for range 20 {
+		for ; done < 20; done++ {
 			select {
 			case <-got:
 			case <-time.After(15 * time.Second):
-				t.Fatal("River did not finish the 20 jobs within 15 s")
+				t.Fatalf("River finished %d of 20 jobs within 15 s", done)
 			}
 		}
 	})
