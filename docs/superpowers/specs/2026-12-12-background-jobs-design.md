@@ -54,7 +54,7 @@ These make the work a failure even if it runs:
 ## Constraints
 
 - Gorfast supports Postgres and SQLite, through Bun (`database/sql`). The
-  example app and the condo app open Postgres with Bun's `pgdriver` and SQLite
+  example app and the condo app open Postgres with Bun's `pgdriver` (now pgx's driver; see Drivers) and SQLite
   with `modernc.org/sqlite`. SQLite runs with `SetMaxOpenConns(1)`.
 - River is at v0.51.2 (2026-11-09). It is still 0.x, so its API can change.
   Licence MPL-2.0.
