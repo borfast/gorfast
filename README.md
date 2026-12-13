@@ -100,6 +100,9 @@ Run the tests with:
 go test ./...
 ```
 
+The example under `examples/todo` is its own Go module, so that command does not
+run its tests. Run them with `cd examples/todo && go test ./...`.
+
 SQLite runs with no setup. Postgres tests skip unless a database is
 available: `docker compose up -d postgres`, then set
 `GORFAST_TEST_POSTGRES_DSN='postgres://gorfast:gorfast@localhost:5433/gorfast_test?sslmode=disable'`.

@@ -66,10 +66,38 @@ jobs:
         run: |
           if grep -E -- '--- SKIP: .*/postgres' test.log; then echo "Postgres subtests skipped; the database was not reachable" >&2; exit 1; fi
 
+      - name: Verify go.mod and go.sum are tidy (examples/todo)
+        working-directory: examples/todo
+        run: |
+          go mod tidy
+          git diff --exit-code go.mod go.sum
+
+      - name: Vet (examples/todo)
+        working-directory: examples/todo
+        run: go vet ./...
+
+      - name: Test with race detector (examples/todo)
+        working-directory: examples/todo
+        shell: bash
+        run: |
+          go test -race -count=1 -v ./... 2>&1 | tee test.log
+          exit "${PIPESTATUS[0]}"
+
+      - name: Fail if any Postgres subtest skipped (examples/todo)
+        shell: bash
+        run: |
+          if grep -E -- '--- SKIP: .*/postgres' examples/todo/test.log; then echo "Postgres subtests skipped; the database was not reachable" >&2; exit 1; fi
+
       - name: Fuzz Open for 30 seconds
         run: go test ./crypt/ -run '^$' -fuzz FuzzOpen -fuzztime 30s
 
       - name: Check for known vulnerabilities
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@latest
+          govulncheck ./...
+
+      - name: Check for known vulnerabilities (examples/todo)
+        working-directory: examples/todo
         run: |
           go install golang.org/x/vuln/cmd/govulncheck@latest
           govulncheck ./...
