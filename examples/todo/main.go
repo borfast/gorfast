@@ -18,10 +18,11 @@ import (
 	"time"
 
 	"github.com/borfast/sulis"
+	"github.com/jackc/pgx/v5"
+	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/uptrace/bun"
 	"github.com/uptrace/bun/dialect/pgdialect"
 	"github.com/uptrace/bun/dialect/sqlitedialect"
-	"github.com/uptrace/bun/driver/pgdriver"
 	_ "modernc.org/sqlite"
 
 	"github.com/borfast/gorfast/auth/bunstore"
@@ -166,11 +167,15 @@ func cleanSessions(ctx context.Context, sessions *bunstore.SessionStore, logger 
 // It adds no query hook: Bun inlines arguments, so one would log ciphertext.
 func openDatabase(url string) (*bun.DB, string, error) {
 	if strings.HasPrefix(url, "postgres://") || strings.HasPrefix(url, "postgresql://") {
-		connector, err := postgresConnector(url)
-		if err != nil {
-			return nil, "", err
+		// sql.Open does not parse the URL, so check it here. The parse error is
+		// dropped: it holds the URL.
+		if _, err := pgx.ParseConfig(url); err != nil {
+			return nil, "", errors.New("TODO_DATABASE__URL is not a valid PostgreSQL URL")
 		}
-		sqldb := sql.OpenDB(connector)
+		sqldb, err := sql.Open("pgx", url)
+		if err != nil {
+			return nil, "", fmt.Errorf("opening PostgreSQL: %w", err)
+		}
 		// More than the 4 hashes, which run inside a transaction, so to-do requests
 		// still get a connection; bounded, so a flood cannot use up the server's.
 		sqldb.SetMaxOpenConns(10)
@@ -183,15 +188,4 @@ func openDatabase(url string) (*bun.DB, string, error) {
 	// Sign-in reads before it writes, so a second connection could fail as busy.
 	sqldb.SetMaxOpenConns(1)
 	return bun.NewDB(sqldb, sqlitedialect.New()), "sqlite", nil
-}
-
-// postgresConnector turns pgdriver's panic on a bad URL into an error. It drops
-// the panic value, which holds the URL and its password.
-func postgresConnector(url string) (c *pgdriver.Connector, err error) {
-	defer func() {
-		if recover() != nil {
-			c, err = nil, errors.New("TODO_DATABASE__URL is not a valid PostgreSQL URL")
-		}
-	}()
-	return pgdriver.NewConnector(pgdriver.WithDSN(url)), nil
 }
