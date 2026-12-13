@@ -111,14 +111,16 @@ func run(ctx context.Context, envFile string, logOut io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("creating the job client: %w", err)
 	}
-	if err := client.Start(ctx); err != nil {
+	// Not ctx: cancelling it would cancel running jobs. Only client.Stop ends River.
+	if err := client.Start(context.WithoutCancel(ctx)); err != nil {
 		return fmt.Errorf("starting the job client: %w", err)
 	}
 	// On an early return, stop River before the deferred db.Close runs.
+	// After a normal shutdown this second Stop does nothing.
 	defer func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		stopCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		_ = client.Stop(ctx)
+		_ = client.Stop(stopCtx)
 	}()
 
 	ln, err := net.Listen("tcp", cfg.Server.Addr)
