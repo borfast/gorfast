@@ -20,6 +20,7 @@ import (
 	"github.com/borfast/sulis"
 	"github.com/jackc/pgx/v5"
 	_ "github.com/jackc/pgx/v5/stdlib"
+	"github.com/riverqueue/river"
 	"github.com/uptrace/bun"
 	"github.com/uptrace/bun/dialect/pgdialect"
 	"github.com/uptrace/bun/dialect/sqlitedialect"
@@ -30,6 +31,7 @@ import (
 	"github.com/borfast/gorfast/data"
 	"github.com/borfast/gorfast/examples/todo/internal/config"
 	"github.com/borfast/gorfast/examples/todo/internal/events"
+	"github.com/borfast/gorfast/examples/todo/internal/jobs"
 	"github.com/borfast/gorfast/examples/todo/internal/storage"
 	"github.com/borfast/gorfast/examples/todo/internal/todo"
 	"github.com/borfast/gorfast/examples/todo/internal/web"
@@ -95,16 +97,28 @@ func run(ctx context.Context, envFile string, logOut io.Writer) error {
 		return err
 	}
 
-	// Stop cleaning before the deferred db.Close runs.
-	cleanCtx, stopCleaning := context.WithCancel(ctx)
-	cleaned := make(chan struct{})
-	go func() {
-		defer close(cleaned)
-		cleanSessions(cleanCtx, sessions, logger)
-	}()
+	if err := jobs.Migrate(ctx, db, dialect); err != nil {
+		return fmt.Errorf("migrating River: %w", err)
+	}
+	workers := river.NewWorkers()
+	river.AddWorker(workers, &jobs.CleanSessionsWorker{Sessions: sessions})
+	client, err := jobs.NewClient(db, dialect, &river.Config{
+		Logger:       logger,
+		Queues:       map[string]river.QueueConfig{river.QueueDefault: {MaxWorkers: 2}},
+		Workers:      workers,
+		PeriodicJobs: []*river.PeriodicJob{jobs.CleanSessionsJob()},
+	})
+	if err != nil {
+		return fmt.Errorf("creating the job client: %w", err)
+	}
+	if err := client.Start(ctx); err != nil {
+		return fmt.Errorf("starting the job client: %w", err)
+	}
+	// On an early return, stop River before the deferred db.Close runs.
 	defer func() {
-		stopCleaning()
-		<-cleaned
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = client.Stop(ctx)
 	}()
 
 	ln, err := net.Listen("tcp", cfg.Server.Addr)
@@ -134,6 +148,9 @@ func run(ctx context.Context, envFile string, logOut io.Writer) error {
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		return fmt.Errorf("shutting down: %w", err)
 	}
+	if err := client.Stop(shutdownCtx); err != nil {
+		return fmt.Errorf("stopping the job client: %w", err)
+	}
 	if err := <-served; !errors.Is(err, http.ErrServerClosed) {
 		return fmt.Errorf("serving: %w", err)
 	}
@@ -144,23 +161,6 @@ func run(ctx context.Context, envFile string, logOut io.Writer) error {
 // than one IP may make them (1 per 5 seconds), so one IP cannot lock a person out.
 func newLimiter() *sulis.MemoryLimiter {
 	return sulis.NewMemoryLimiter(sulis.WithBudget("password:", sulis.Budget{Burst: 10, Interval: 2 * time.Second}))
-}
-
-// cleanSessions deletes expired sessions now and then every hour until ctx ends.
-// Sulis never deletes them, and each one keeps an IP address and a user agent.
-func cleanSessions(ctx context.Context, sessions *bunstore.SessionStore, logger *slog.Logger) {
-	ticker := time.NewTicker(time.Hour)
-	defer ticker.Stop()
-	for {
-		if err := sessions.CleanExpired(ctx); err != nil && ctx.Err() == nil {
-			logger.Error("cleaning expired sessions failed", "error", err)
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
-	}
 }
 
 // openDatabase opens PostgreSQL for a postgres:// URL and a SQLite file otherwise.

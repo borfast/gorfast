@@ -3,8 +3,12 @@ package main
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
+	"fmt"
+	"hash/fnv"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -208,7 +212,52 @@ func TestPostgresPoolIsBounded(t *testing.T) {
 }
 
 func TestRunDeletesExpiredSessions(t *testing.T) {
-	envFile := setEnv(t, newKeySpec(t), "info")
+	t.Run("sqlite", func(t *testing.T) {
+		envFile := setEnv(t, newKeySpec(t), "info")
+		testRunDeletesExpiredSessions(t, envFile)
+	})
+	t.Run("postgres", func(t *testing.T) {
+		dsn := os.Getenv("GORFAST_TEST_POSTGRES_DSN")
+		if dsn == "" {
+			t.Skip("GORFAST_TEST_POSTGRES_DSN not set, skipping Postgres")
+		}
+		envFile := setEnv(t, newKeySpec(t), "info")
+		t.Setenv("TODO_DATABASE__URL", freshSchemaURL(t, dsn))
+		testRunDeletesExpiredSessions(t, envFile)
+	})
+}
+
+// freshSchemaURL creates a schema, drops it when the test ends, and returns dsn with it as the search_path.
+func freshSchemaURL(t *testing.T, dsn string) string {
+	t.Helper()
+	admin, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatalf("opening postgres: %v", err)
+	}
+	t.Cleanup(func() { _ = admin.Close() })
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(t.Name()))
+	schema := fmt.Sprintf("todo_test_%d_%d", os.Getpid(), h.Sum32())
+	ctx := t.Context()
+	for _, stmt := range []string{"DROP SCHEMA IF EXISTS " + schema + " CASCADE", "CREATE SCHEMA " + schema} {
+		if _, err := admin.ExecContext(ctx, stmt); err != nil {
+			t.Fatalf("creating schema: %v", err)
+		}
+	}
+	t.Cleanup(func() {
+		_, _ = admin.ExecContext(context.WithoutCancel(ctx), "DROP SCHEMA IF EXISTS "+schema+" CASCADE")
+	})
+	u, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatalf("parsing the DSN: %v", err)
+	}
+	q := u.Query()
+	q.Set("search_path", schema)
+	u.RawQuery = q.Encode()
+	return u.String()
+}
+
+func testRunDeletesExpiredSessions(t *testing.T, envFile string) {
 	db, _, err := openDatabase(os.Getenv("TODO_DATABASE__URL"))
 	if err != nil {
 		t.Fatalf("openDatabase: %v", err)
@@ -263,6 +312,9 @@ func TestRunDeletesExpiredSessions(t *testing.T) {
 		}
 	case <-time.After(15 * time.Second):
 		t.Fatal("run did not stop after cancel")
+	}
+	if strings.Contains(logs.String(), "database is closed") {
+		t.Errorf("run used the database after closing it:\n%s", logs.String())
 	}
 	if _, err := sessions.GetSessionByTokenHash(t.Context(), "live"); err != nil {
 		t.Errorf("the live session: %v, want it kept", err)
