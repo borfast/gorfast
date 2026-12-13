@@ -197,7 +197,7 @@ func TestLimiterBudgets(t *testing.T) {
 }
 
 func TestPostgresPoolIsBounded(t *testing.T) {
-	// sql.OpenDB does not connect, so no server is needed.
+	// sql.Open does not connect, so no server is needed.
 	db, dialect, err := openDatabase("postgres://app:secret@db.example:5432/todo")
 	if err != nil {
 		t.Fatalf("openDatabase: %v", err)

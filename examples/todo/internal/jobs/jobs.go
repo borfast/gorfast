@@ -5,7 +5,9 @@ package jobs
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
+	"time"
 
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/riverdriver"
@@ -48,6 +50,18 @@ func SQLTx(tx bun.IDB) (*sql.Tx, error) {
 		return nil, fmt.Errorf("jobs: %T is not a bun.Tx", tx)
 	}
 	return btx.Tx, nil
+}
+
+// Stop ends River at shutdown, after the HTTP server and before the database closes.
+// Running jobs may finish until ctx ends; then they are cancelled and River runs them again later.
+func Stop(ctx context.Context, c *river.Client[*sql.Tx]) error {
+	err := c.Stop(ctx)
+	if err == nil {
+		return nil
+	}
+	cancelCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	return errors.Join(fmt.Errorf("jobs: stopping River: %w", err), c.StopAndCancel(cancelCtx))
 }
 
 func newDriver(db *bun.DB, dialect string) (riverdriver.Driver[*sql.Tx], error) {

@@ -111,7 +111,7 @@ func run(ctx context.Context, envFile string, logOut io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("creating the job client: %w", err)
 	}
-	// Not ctx: cancelling it would cancel running jobs. Only client.Stop ends River.
+	// Not ctx: cancelling it would cancel running jobs. Only jobs.Stop ends River.
 	if err := client.Start(context.WithoutCancel(ctx)); err != nil {
 		return fmt.Errorf("starting the job client: %w", err)
 	}
@@ -120,7 +120,7 @@ func run(ctx context.Context, envFile string, logOut io.Writer) error {
 	defer func() {
 		stopCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		_ = client.Stop(stopCtx)
+		_ = jobs.Stop(stopCtx, client)
 	}()
 
 	ln, err := net.Listen("tcp", cfg.Server.Addr)
@@ -150,8 +150,8 @@ func run(ctx context.Context, envFile string, logOut io.Writer) error {
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		return fmt.Errorf("shutting down: %w", err)
 	}
-	if err := client.Stop(shutdownCtx); err != nil {
-		return fmt.Errorf("stopping the job client: %w", err)
+	if err := jobs.Stop(shutdownCtx, client); err != nil {
+		return err
 	}
 	if err := <-served; !errors.Is(err, http.ErrServerClosed) {
 		return fmt.Errorf("serving: %w", err)

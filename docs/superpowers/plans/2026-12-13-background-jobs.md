@@ -6,7 +6,7 @@
 
 **Architecture:** `examples/todo` becomes its own Go module and uses River for its hourly session clean-up. A new skill, `gorfast:running-background-jobs`, carries the concepts and complete code (setup on both databases, adding a job inside `data.Runner.Run`, an email worker with retry rules, a sweep for dropped jobs). The gorfast design doc changes to "use River".
 
-**Tech Stack:** Go 1.27, Bun v1.2.18 (`pgdriver`, `modernc.org/sqlite`), River v0.51.2 (`river`, `riverdriver/riverdatabasesql`, `riverdriver/riversqlite`, `rivermigrate`).
+**Tech Stack:** Go 1.27, Bun v1.2.18 (Postgres through pgx's `database/sql` driver, changed from `pgdriver` on 2026-12-13 during the build; `modernc.org/sqlite`), River v0.51.2 (`river`, `riverdriver/riverdatabasesql`, `riverdriver/riversqlite`, `rivermigrate`).
 
 **Spec:** `docs/superpowers/specs/2026-12-12-background-jobs-design.md`
 

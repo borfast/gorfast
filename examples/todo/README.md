@@ -22,6 +22,12 @@ go run .
 It prints the address it listens on. The default database is the SQLite file
 `todo.db`; set `TODO_DATABASE__URL` to a `postgres://` URL to use PostgreSQL.
 
+## Background jobs
+
+At start-up the app creates River's tables in its own database. It runs a
+periodic River job that deletes expired sessions. The `running-background-jobs`
+skill (`gorfast:running-background-jobs`) explains how.
+
 ## Localhost only
 
 Run it on localhost only. Anywhere else it needs TLS, and behind a proxy every

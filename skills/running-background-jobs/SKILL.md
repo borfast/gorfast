@@ -144,7 +144,8 @@ Shutdown order:
 2. `jobs.Stop` with a time limit: running jobs may finish, then are cancelled.
 3. Close the database.
 
-A deferred `client.Stop` covers early returns; a second `Stop` does nothing.
+A deferred `jobs.Stop` covers early returns; a second `Stop` does nothing.
+Cancelling cannot interrupt a `net/smtp` send, which ignores ctx.
 
 ## Implementation
 

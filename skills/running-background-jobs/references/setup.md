@@ -246,7 +246,7 @@ From `examples/todo/main.go` in the gorfast repository:
 	if err != nil {
 		return fmt.Errorf("creating the job client: %w", err)
 	}
-	// Not ctx: cancelling it would cancel running jobs. Only client.Stop ends River.
+	// Not ctx: cancelling it would cancel running jobs. Only jobs.Stop ends River.
 	if err := client.Start(context.WithoutCancel(ctx)); err != nil {
 		return fmt.Errorf("starting the job client: %w", err)
 	}
@@ -255,12 +255,12 @@ From `examples/todo/main.go` in the gorfast repository:
 	defer func() {
 		stopCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		_ = client.Stop(stopCtx)
+		_ = jobs.Stop(stopCtx, client)
 	}()
 ```
 
 `Start` gets `context.WithoutCancel(ctx)`: a cancelled `Start` context stops
-River at once and cancels running jobs. The deferred `Stop` covers early
+River at once and cancels running jobs. The deferred `jobs.Stop` covers early
 returns, so River stops before the deferred `db.Close` runs.
 
 Shutdown, after the signal context ends. From `examples/todo/main.go` in the
@@ -272,8 +272,8 @@ gorfast repository:
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		return fmt.Errorf("shutting down: %w", err)
 	}
-	if err := client.Stop(shutdownCtx); err != nil {
-		return fmt.Errorf("stopping the job client: %w", err)
+	if err := jobs.Stop(shutdownCtx, client); err != nil {
+		return err
 	}
 	if err := <-served; !errors.Is(err, http.ErrServerClosed) {
 		return fmt.Errorf("serving: %w", err)
@@ -282,9 +282,9 @@ gorfast repository:
 ```
 
 The order is HTTP first (no new requests, so no new jobs), then River, then the
-database (the deferred `db.Close`). To cancel jobs that are still running when
-the time limit ends, call `jobs.Stop(shutdownCtx, client)` in place of
-`client.Stop(shutdownCtx)`. A cancelled job goes back to `available` and runs
-again after the next start. River does not count that try only when the worker returns the context's
-error. `deliver` returns the `Sender`'s own error, and `net/smtp` takes no
-context, so with that `Sender` the try counts.
+database (the deferred `db.Close`). `jobs.Stop` lets running jobs finish until
+the time limit ends, then cancels them. A cancelled job goes back to `available`
+and runs again after the next start. River gives the try back only when the
+worker returns the context's error. `deliver` returns the `Sender`'s own error,
+and `net/smtp` takes no context, so with that `Sender` the try counts.
+Cancelling cannot interrupt a `net/smtp` send, which ignores ctx.

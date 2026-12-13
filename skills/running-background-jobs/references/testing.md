@@ -33,7 +33,7 @@ Postgres subtest is named `.../postgres`, so CI can fail on a skip.
   `available` with one error.
 - **A job stopped by shutdown goes back to `available`**
   (`TestStopCancelsJobsAfterTheLimit`). The test does not check the attempt
-  count. River does not count that try only when the worker returns the context's
+  count. River gives the try back only when the worker returns the context's
   error. `deliver` returns the `Sender`'s own error, and `net/smtp` takes no
   context, so with that `Sender` the try counts.
 - **The last try** is tested by setting a job's attempt to 11 through River's
