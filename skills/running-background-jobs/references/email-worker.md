@@ -127,6 +127,9 @@ the server's reply as a `*textproto.Error`, which `IsPermanent` reads. A
 into an error that `IsPermanent` (or the app's own version) recognises; every
 other error is retried.
 
+The failure reason stored in `failure_reason` is `err.Error()`. For a
+`textproto.Error` that quotes the text: `550 "no such user"`.
+
 The worker reads and writes through the `*bun.DB`, not a transaction held
 across `Send`. On SQLite, with one connection, such a transaction would block
 every other write for as long as the mail server takes.

@@ -96,17 +96,22 @@ repository, then calls `SendEmail` with that row's ID. From
 		})
 ```
 
-`Run` commits when the function returns `(outcome, nil)` and rolls back when it
-returns `(nil, err)`. `TestNewJobsRollsBack` in `references/testing.md` proves
+The function passed to `Run` returns `(outcome, err error)`: both are errors.
+A non-nil `err` rolls back and `Run` returns it; otherwise `Run` commits and
+returns the commit error, or else `outcome` (see `data/runner.go`). So
+`(outcome, nil)` keeps writes that must survive an expected failure, and
+`(nil, err)` rolls back. `TestNewJobsRollsBack` in `references/testing.md` proves
 that a rollback leaves no job, on both databases.
 
 ## Only one copy waiting
 
-Where a second copy of a job must not be added while the first waits (for
-example, one reminder per person per day), set `UniqueOpts` in the args type's
-`InsertOpts`, beside `MaxAttempts`, for example
-`UniqueOpts: river.UniqueOpts{ByArgs: true}`. River then skips the insert while
-a job of the same kind with the same args is waiting, running, or completed and
-still kept (24 hours by default). `ByPeriod` limits this to one job per period,
-such as one per day. `UniqueOpts` stops a second insert; the worker must still
+Where a second copy of a job must not be added, set `UniqueOpts` in the args
+type's `InsertOpts`, beside `MaxAttempts`. With
+`UniqueOpts: river.UniqueOpts{ByArgs: true}`, River skips the insert while a
+job of the same kind with the same args is waiting, running, or completed and
+still kept (24 hours by default). It fits a job whose args name the thing
+itself, such as a report job whose args hold a `UnitID`: a second request for
+the same unit's report adds nothing while the first is kept. It does not fit `SendEmailArgs`, whose `RecipientID` is a
+new row each time. For "at most one per period", add `ByPeriod` (for example
+24 hours) to a job whose args hold a stable ID, such as the person's. `UniqueOpts` stops a second insert; the worker must still
 be safe to run twice.

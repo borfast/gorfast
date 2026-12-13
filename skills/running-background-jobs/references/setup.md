@@ -32,8 +32,18 @@ changelog before an upgrade, and run the tests on both databases after it.
 
 ## Opening the database
 
-Postgres through pgx's `database/sql` driver, never Bun's `pgdriver` (see
-SKILL.md, "Databases"). SQLite with one open connection, which River shares.
+Postgres through pgx's `database/sql` driver, never Bun's `pgdriver`.
+`pgdriver` puts query arguments into the SQL text, and it reads an apostrophe
+in a SQL `--` comment as the start of a string. River's SQL has such comments,
+so its leader election fails, and no retries, periodic jobs or clean-up ever
+run. The job itself may still run once, so it looks fine at first.
+
+SQLite with one open connection, which River shares through
+`riversqlite.New(db.DB)`. Measured with the example app: the app's writes
+stayed under about 60 ms while River completed jobs.
+
+Both drivers use `*sql.Tx`, so the app has one client type,
+`*river.Client[*sql.Tx]`, for both databases.
 
 The imports, from `examples/todo/main.go` in the gorfast repository:
 
@@ -78,9 +88,11 @@ func openDatabase(url string) (*bun.DB, string, error) {
 }
 ```
 
-`pgx.ParseConfig` checks the URL first, because `sql.Open` does not. To turn
-off pgx's statement cache (see SKILL.md), add `default_query_exec_mode=exec`
-to the URL's query string.
+`pgx.ParseConfig` checks the URL first, because `sql.Open` does not.
+
+A known cost on Postgres: pgx caches a prepared statement for each query text,
+and Bun puts arguments into the text, so almost every query is new. Adding
+`default_query_exec_mode=exec` to the URL's query string turns the cache off.
 
 For instant pickup on Postgres, build the driver with
 `riverdatabasesql.NewWithPgxListener(db.DB, listenerPool)` in place of
@@ -178,7 +190,8 @@ func newDriver(db *bun.DB, dialect string) (riverdriver.Driver[*sql.Tx], error) 
 ## Registering workers
 
 River allows one worker per kind, so each email type has its own args type and
-worker (see `references/email-worker.md`). Both email workers share one
+worker (see `references/email-worker.md`). A client that has workers also
+refuses to insert a kind it has no worker for. Both email workers share one
 `RecipientStore` over the `*bun.DB`.
 
 From `internal/jobs/invitation_test.go` (`references/testing.md`):
@@ -272,4 +285,6 @@ The order is HTTP first (no new requests, so no new jobs), then River, then the
 database (the deferred `db.Close`). To cancel jobs that are still running when
 the time limit ends, call `jobs.Stop(shutdownCtx, client)` in place of
 `client.Stop(shutdownCtx)`. A cancelled job goes back to `available` and runs
-again after the next start; that try does not count toward `MaxAttempts`.
+again after the next start. River does not count that try only when the worker returns the context's
+error. `deliver` returns the `Sender`'s own error, and `net/smtp` takes no
+context, so with that `Sender` the try counts.

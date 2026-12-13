@@ -31,8 +31,11 @@ Postgres subtest is named `.../postgres`, so CI can fail on a skip.
   due within 5 seconds as `available`, and the first retry is due in about 1
   second. Later retries are `retryable`. `TestTemporaryErrorRetries` checks for
   `available` with one error.
-- **A job stopped by shutdown goes back to `available`**, and that try does not
-  count toward `MaxAttempts` (`TestStopCancelsJobsAfterTheLimit`).
+- **A job stopped by shutdown goes back to `available`**
+  (`TestStopCancelsJobsAfterTheLimit`). The test does not check the attempt
+  count. River does not count that try only when the worker returns the context's
+  error. `deliver` returns the `Sender`'s own error, and `net/smtp` takes no
+  context, so with that `Sender` the try counts.
 - **The last try** is tested by setting a job's attempt to 11 through River's
   driver (`JobUpdateFull`), then running attempt 12 (`TestLastAttemptRecordsFailure`).
 - **A job dropped without its worker** is made the same way: the sweep test
