@@ -34,6 +34,7 @@ package jobs
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"net/textproto"
 	"uuid"
@@ -77,6 +78,7 @@ func IsPermanent(err error) bool {
 // Recipients reads and records the state of each email. MarkFailed changes only
 // a recipient that is still queued, so calling it twice is safe.
 type Recipients interface {
+	// Load returns an error wrapping sql.ErrNoRows if the recipient does not exist.
 	Load(ctx context.Context, id uuid.UUID) (m Message, sent bool, err error)
 	MarkSent(ctx context.Context, id uuid.UUID) error
 	MarkFailed(ctx context.Context, id uuid.UUID, reason string) error
@@ -98,6 +100,9 @@ func (w *SendEmailWorker) Work(ctx context.Context, job *river.Job[SendEmailArgs
 // so all kinds follow the same retry rules.
 func deliver(ctx context.Context, job *rivertype.JobRow, id uuid.UUID, s Sender, r Recipients) error {
 	m, sent, err := r.Load(ctx, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return river.JobCancel(err) // The row is gone, so no later try can send it.
+	}
 	if err != nil || sent {
 		return err
 	}
@@ -106,7 +111,8 @@ func deliver(ctx context.Context, job *rivertype.JobRow, id uuid.UUID, s Sender,
 	case err == nil:
 		return r.MarkSent(ctx, id)
 	case ctx.Err() != nil:
-		return err // Shutdown or timeout: River retries, or the sweep records the failure.
+		// Shutdown or timeout. River gives a stopped try back only if ctx's error is in err.
+		return errors.Join(err, ctx.Err())
 	case IsPermanent(err):
 		if markErr := r.MarkFailed(ctx, id, err.Error()); markErr != nil {
 			return markErr
@@ -126,6 +132,16 @@ the server's reply as a `*textproto.Error`, which `IsPermanent` reads. A
 `Sender` for an HTTP email API must turn the API's "recipient rejected" reply
 into an error that `IsPermanent` (or the app's own version) recognises; every
 other error is retried.
+
+If `Load` finds no row (the recipient was deleted after the job was added), no
+later try can succeed, so `deliver` cancels the job at once. Bun's `Scan`
+returns `sql.ErrNoRows`; any other `Recipients` must wrap it too, or the job is
+retried 12 times for nothing.
+
+When `ctx` ends during `Send`, `deliver` joins `ctx.Err()` to the `Sender`'s
+error. On shutdown, River gives the try back only if the error holds the
+context's error, and a `Sender` may return its own error, not `ctx.Err()`,
+after ctx ends.
 
 The failure reason stored in `failure_reason` is `err.Error()`. For a
 `textproto.Error` that quotes the text: `550 "no such user"`.

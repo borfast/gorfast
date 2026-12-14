@@ -285,6 +285,6 @@ The order is HTTP first (no new requests, so no new jobs), then River, then the
 database (the deferred `db.Close`). `jobs.Stop` lets running jobs finish until
 the time limit ends, then cancels them. A cancelled job goes back to `available`
 and runs again after the next start. River gives the try back only when the
-worker returns the context's error. `deliver` returns the `Sender`'s own error,
-and `net/smtp` takes no context, so with that `Sender` the try counts.
+worker's error holds the context's error, so `deliver` joins `ctx.Err()` to the
+`Sender`'s own error.
 Cancelling cannot interrupt a `net/smtp` send, which ignores ctx.
