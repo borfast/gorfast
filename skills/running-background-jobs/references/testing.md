@@ -32,10 +32,12 @@ Postgres subtest is named `.../postgres`, so CI can fail on a skip.
   second. Later retries are `retryable`. `TestTemporaryErrorRetries` checks for
   `available` with one error.
 - **A job stopped by shutdown goes back to `available`**
-  (`TestStopCancelsJobsAfterTheLimit`). The test does not check the attempt
-  count. River gives the try back only when the worker returns the context's
-  error. `deliver` returns the `Sender`'s own error, and `net/smtp` takes no
-  context, so with that `Sender` the try counts.
+  (`TestStopCancelsJobsAfterTheLimit`). River gives the try back only when the
+  worker's error holds the context's error. `TestShutdownGivesTheTryBack` uses
+  a `Sender` that returns its own error, as `net/smtp` does, and checks that
+  the job is back at attempt 0 with no errors.
+- **A deleted recipient cancels the job** on its first try, with nothing sent
+  (`TestMissingRecipientCancels`).
 - **The last try** is tested by setting a job's attempt to 11 through River's
   driver (`JobUpdateFull`), then running attempt 12 (`TestLastAttemptRecordsFailure`).
 - **A job dropped without its worker** is made the same way: the sweep test
@@ -321,6 +323,7 @@ import (
 	"net/textproto"
 	"sync"
 	"testing"
+	"time"
 	"uuid"
 
 	"github.com/riverqueue/river"
@@ -522,6 +525,70 @@ func TestLastAttemptRecordsFailure(t *testing.T) {
 		r := loadRecipient(t, tx, id)
 		if r.Status != "failed" || r.FailureReason != "connection reset by peer" {
 			t.Fatalf("recipient %q with reason %q, want failed with the sender's error", r.Status, r.FailureReason)
+		}
+	})
+}
+
+func TestMissingRecipientCancels(t *testing.T) {
+	each(t, func(t *testing.T, db *bun.DB, dialect string) {
+		tx := beginTx(t, db)
+		sender := &fakeSender{}
+
+		// No row has this ID, as when the recipient was deleted after the job was added.
+		res, err := testWorker(t, db, dialect, tx, sender).Work(t.Context(), t, tx.Tx, jobs.SendEmailArgs{RecipientID: uuid.NewV7()}, nil)
+		if err != nil {
+			t.Fatalf("Work: %v", err)
+		}
+		if res.Job.State != rivertype.JobStateCancelled || res.Job.Attempt != 1 {
+			t.Fatalf("job %s after attempt %d, want cancelled after 1", res.Job.State, res.Job.Attempt)
+		}
+		if n := sender.count(); n != 0 {
+			t.Fatalf("sent %d times, want 0", n)
+		}
+	})
+}
+
+// stopSender waits for its context to end, then returns its own error, as a
+// Sender on net/smtp does when the app closes the connection to stop a send.
+type stopSender struct{ started chan struct{} }
+
+func (s stopSender) Send(ctx context.Context, _ jobs.Message) error {
+	close(s.started)
+	<-ctx.Done()
+	return errors.New("smtp: use of closed network connection")
+}
+
+func TestShutdownGivesTheTryBack(t *testing.T) {
+	each(t, func(t *testing.T, db *bun.DB, dialect string) {
+		id := insertRecipient(t, db, "queued")
+		sender := stopSender{started: make(chan struct{})}
+		workers := river.NewWorkers()
+		river.AddWorker(workers, &jobs.SendEmailWorker{Sender: sender, Recipients: jobs.RecipientStore{DB: db}})
+		client := newClient(t, db, dialect, workers, true)
+		inserted, err := client.Insert(t.Context(), jobs.SendEmailArgs{RecipientID: id}, nil)
+		if err != nil {
+			t.Fatalf("Insert: %v", err)
+		}
+		select {
+		case <-sender.started:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the send did not start within 5 s")
+		}
+
+		ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+		defer cancel()
+		if err := jobs.Stop(ctx, client); err == nil {
+			t.Fatal("Stop returned nil, want the time limit's error")
+		}
+		job, err := client.JobGet(t.Context(), inserted.Job.ID)
+		if err != nil {
+			t.Fatalf("JobGet: %v", err)
+		}
+		if job.State != rivertype.JobStateAvailable || job.Attempt != 0 || len(job.Errors) != 0 {
+			t.Fatalf("job %s, attempt %d, %d errors; want available, attempt 0, no errors", job.State, job.Attempt, len(job.Errors))
+		}
+		if got := loadRecipient(t, db, id).Status; got != "queued" {
+			t.Fatalf("recipient status %q, want queued", got)
 		}
 	})
 }

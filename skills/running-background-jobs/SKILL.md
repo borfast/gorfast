@@ -71,10 +71,11 @@ so the last try comes about 3 weeks after the first. That is too long for email.
 |---|---|---|
 | Sent | the result of `MarkSent` | `completed` |
 | Already `sent` when loaded | `nil` | `completed`, nothing sent |
+| Recipient row gone (`sql.ErrNoRows`) | `river.JobCancel(err)` | `cancelled` now, nothing sent |
 | Network error, timeout, SMTP 4xx, any 5xx except 550, 551, 553 | the error | River tries again later |
 | SMTP 550, 551 or 553 | `MarkFailed`, then `river.JobCancel(err)` | `cancelled` now; the app shows `failed` |
 | Any error on the last try | the error, joined with `MarkFailed` | `discarded`; the app shows `failed` |
-| `ctx` ended (shutdown or timeout) | the error, no `MarkFailed` | River runs it again; the sweep covers the last try |
+| `ctx` ended (shutdown or timeout) | the error joined with `ctx.Err()`, no `MarkFailed` | River runs it again (a shutdown gives the try back); the sweep covers the last try |
 
 **12 tries for email** (`MaxAttempts: 12`): the last try is about 11 hours
 after the first. An email 11 hours late is still useful; one days late is not.
@@ -145,7 +146,8 @@ Shutdown order:
 3. Close the database.
 
 A deferred `jobs.Stop` covers early returns; a second `Stop` does nothing.
-Cancelling cannot interrupt a `net/smtp` send, which ignores ctx.
+Cancelling cannot interrupt a `net/smtp` send, which ignores ctx. River gives a
+stopped try back only if the error holds `ctx.Err()`, so `deliver` adds it.
 
 ## Implementation
 
