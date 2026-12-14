@@ -27,9 +27,9 @@ import (
 	"github.com/borfast/gorfast/data"
 	"github.com/borfast/gorfast/examples/todo/internal/events"
 	"github.com/borfast/gorfast/examples/todo/internal/storage"
+	"github.com/borfast/gorfast/examples/todo/internal/testdb"
 	"github.com/borfast/gorfast/examples/todo/internal/todo"
 	"github.com/borfast/gorfast/examples/todo/internal/web"
-	"github.com/borfast/gorfast/internal/testdb"
 )
 
 const password = "correct-battery-staple"
