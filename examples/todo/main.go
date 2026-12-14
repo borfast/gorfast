@@ -18,10 +18,12 @@ import (
 	"time"
 
 	"github.com/borfast/sulis"
+	"github.com/jackc/pgx/v5"
+	_ "github.com/jackc/pgx/v5/stdlib"
+	"github.com/riverqueue/river"
 	"github.com/uptrace/bun"
 	"github.com/uptrace/bun/dialect/pgdialect"
 	"github.com/uptrace/bun/dialect/sqlitedialect"
-	"github.com/uptrace/bun/driver/pgdriver"
 	_ "modernc.org/sqlite"
 
 	"github.com/borfast/gorfast/auth/bunstore"
@@ -29,6 +31,7 @@ import (
 	"github.com/borfast/gorfast/data"
 	"github.com/borfast/gorfast/examples/todo/internal/config"
 	"github.com/borfast/gorfast/examples/todo/internal/events"
+	"github.com/borfast/gorfast/examples/todo/internal/jobs"
 	"github.com/borfast/gorfast/examples/todo/internal/storage"
 	"github.com/borfast/gorfast/examples/todo/internal/todo"
 	"github.com/borfast/gorfast/examples/todo/internal/web"
@@ -94,16 +97,30 @@ func run(ctx context.Context, envFile string, logOut io.Writer) error {
 		return err
 	}
 
-	// Stop cleaning before the deferred db.Close runs.
-	cleanCtx, stopCleaning := context.WithCancel(ctx)
-	cleaned := make(chan struct{})
-	go func() {
-		defer close(cleaned)
-		cleanSessions(cleanCtx, sessions, logger)
-	}()
+	if err := jobs.Migrate(ctx, db, dialect); err != nil {
+		return fmt.Errorf("migrating River: %w", err)
+	}
+	workers := river.NewWorkers()
+	river.AddWorker(workers, &jobs.CleanSessionsWorker{Sessions: sessions})
+	client, err := jobs.NewClient(db, dialect, &river.Config{
+		Logger:       logger,
+		Queues:       map[string]river.QueueConfig{river.QueueDefault: {MaxWorkers: 2}},
+		Workers:      workers,
+		PeriodicJobs: []*river.PeriodicJob{jobs.CleanSessionsJob()},
+	})
+	if err != nil {
+		return fmt.Errorf("creating the job client: %w", err)
+	}
+	// Not ctx: cancelling it would cancel running jobs. Only jobs.Stop ends River.
+	if err := client.Start(context.WithoutCancel(ctx)); err != nil {
+		return fmt.Errorf("starting the job client: %w", err)
+	}
+	// On an early return, stop River before the deferred db.Close runs.
+	// After a normal shutdown this second Stop does nothing.
 	defer func() {
-		stopCleaning()
-		<-cleaned
+		stopCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = jobs.Stop(stopCtx, client)
 	}()
 
 	ln, err := net.Listen("tcp", cfg.Server.Addr)
@@ -133,6 +150,9 @@ func run(ctx context.Context, envFile string, logOut io.Writer) error {
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		return fmt.Errorf("shutting down: %w", err)
 	}
+	if err := jobs.Stop(shutdownCtx, client); err != nil {
+		return err
+	}
 	if err := <-served; !errors.Is(err, http.ErrServerClosed) {
 		return fmt.Errorf("serving: %w", err)
 	}
@@ -145,32 +165,19 @@ func newLimiter() *sulis.MemoryLimiter {
 	return sulis.NewMemoryLimiter(sulis.WithBudget("password:", sulis.Budget{Burst: 10, Interval: 2 * time.Second}))
 }
 
-// cleanSessions deletes expired sessions now and then every hour until ctx ends.
-// Sulis never deletes them, and each one keeps an IP address and a user agent.
-func cleanSessions(ctx context.Context, sessions *bunstore.SessionStore, logger *slog.Logger) {
-	ticker := time.NewTicker(time.Hour)
-	defer ticker.Stop()
-	for {
-		if err := sessions.CleanExpired(ctx); err != nil && ctx.Err() == nil {
-			logger.Error("cleaning expired sessions failed", "error", err)
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
-	}
-}
-
 // openDatabase opens PostgreSQL for a postgres:// URL and a SQLite file otherwise.
 // It adds no query hook: Bun inlines arguments, so one would log ciphertext.
 func openDatabase(url string) (*bun.DB, string, error) {
 	if strings.HasPrefix(url, "postgres://") || strings.HasPrefix(url, "postgresql://") {
-		connector, err := postgresConnector(url)
-		if err != nil {
-			return nil, "", err
+		// sql.Open does not parse the URL, so check it here. The parse error is
+		// dropped: it holds the URL.
+		if _, err := pgx.ParseConfig(url); err != nil {
+			return nil, "", errors.New("TODO_DATABASE__URL is not a valid PostgreSQL URL")
 		}
-		sqldb := sql.OpenDB(connector)
+		sqldb, err := sql.Open("pgx", url)
+		if err != nil {
+			return nil, "", fmt.Errorf("opening PostgreSQL: %w", err)
+		}
 		// More than the 4 hashes, which run inside a transaction, so to-do requests
 		// still get a connection; bounded, so a flood cannot use up the server's.
 		sqldb.SetMaxOpenConns(10)
@@ -183,15 +190,4 @@ func openDatabase(url string) (*bun.DB, string, error) {
 	// Sign-in reads before it writes, so a second connection could fail as busy.
 	sqldb.SetMaxOpenConns(1)
 	return bun.NewDB(sqldb, sqlitedialect.New()), "sqlite", nil
-}
-
-// postgresConnector turns pgdriver's panic on a bad URL into an error. It drops
-// the panic value, which holds the URL and its password.
-func postgresConnector(url string) (c *pgdriver.Connector, err error) {
-	defer func() {
-		if recover() != nil {
-			c, err = nil, errors.New("TODO_DATABASE__URL is not a valid PostgreSQL URL")
-		}
-	}()
-	return pgdriver.NewConnector(pgdriver.WithDSN(url)), nil
 }

@@ -115,12 +115,14 @@ gorfast/              github.com/borfast/gorfast
   http/               deferred; revisit only when a real consumer needs reusable HTTP behavior
   view/               html/template layouts and partials, forms, flash, HTMX helpers
   api/                JSON presenters, problem+json
-  jobs/               queue interface, worker loop, backends
   mail/               templating, sending, development mailbox
   cmd/gorfast/        the CLI
   examples/           reference application
   docs/
 ```
+
+Background jobs have no package: apps use River directly. See the
+[background jobs design](2026-12-12-background-jobs-design.md).
 
 The repository is also a Claude Code plugin, and stays one. The Go module sits
 alongside that packaging rather than replacing it:
@@ -273,49 +275,17 @@ code in Sulis.
 
 ## 7. Jobs
 
-Deferred to a later slice, recorded here because the design shapes the
-interface.
+Decided: apps use River directly. Gorfast has no `jobs` package. The
+[background jobs design](2026-12-12-background-jobs-design.md) and the
+`running-background-jobs` skill cover how.
 
-Backends have genuinely different capabilities, so neither the intersection nor
-the union of their features is an honest interface:
+Reasons:
 
-| Capability | Postgres (`SKIP LOCKED`) | Redis | RabbitMQ |
-|---|---|---|---|
-| Transactional enqueue | yes | no | no |
-| Delayed jobs | yes | yes | plugin only |
-| Unique jobs | yes | partial | no |
-| Job state introspection | yes | partial | no |
-| Throughput | lowest | high | highest |
+- River already does the worker loop, retries and storage.
+- A gorfast interface would hide River's features.
+- No app needs another backend.
 
-The design that follows from this:
-
-- **The interface stays small**: enqueue, subscribe, ack, nack.
-- **Backends declare their capabilities.** An application that asks for a
-  capability the configured backend does not have fails at startup with a clear
-  message. It never degrades silently, per doctrine rule 5.
-- **Retry, backoff and dead-lettering live in Gorfast's worker loop**, not in
-  each backend. That keeps the policy in one place, but it does not by itself
-  make backends behave identically: see the contract below.
-- **Postgres is the default.** Its enqueue accepts a `bun.IDB`, so a job can be
-  queued in the same transaction as the business write that justifies it, and
-  can never fire for work that rolled back. That is the single strongest reason
-  to prefer it, and it composes directly with the seam from slice 1.
-- A conformance suite proves every backend behaves identically for the
-  capabilities it claims.
-
-Before any backend beyond Postgres, the job contract must state its failure
-semantics: the delivery guarantee (at least once, so a job may run more than
-once), what happens when a worker crashes mid-job, where retry state is kept
-durably, what an acknowledgement that fails to reach the backend means, and
-therefore that every handler must be idempotent. RabbitMQ documents
-redelivery and recommends idempotent consumers
-([reliability guide](https://www.rabbitmq.com/docs/reliability)); a portable
-contract has to assume the same of every backend.
-
-**Postgres comes first, alone.** The portable contract is then derived from
-what it demonstrably needed, before Redis or RabbitMQ adapters are committed
-to, in keeping with section 8's rule that nothing is designed ahead of a real
-consumer.
+Reopen this when an app needs a second backend.
 
 ## 8. Sequencing
 
@@ -338,7 +308,7 @@ first operation should be signed in, run inside a transaction, and write an
 encrypted field: that one flow exercises `auth/bunstore`, `crypt`, the
 transaction semantics of section 10. The application's CSRF protection and
 forms later extend that flow without assigning their eventual package ownership.
-6. `jobs` and `mail`.
+6. `mail`. `jobs` is done by the `running-background-jobs` skill.
 7. `cmd/gorfast` and the skills rewrite. Last, because a generator can only be
    written once the API it generates against is real.
 

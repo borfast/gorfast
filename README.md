@@ -20,6 +20,7 @@ The marketplace only needs adding once; further plugins from it install as
 | Skill | Use it for |
 |---|---|
 | `gorfast:loading-configuration` | Typed, layered configuration with Koanf: defaults → `.env` → environment variables |
+| `gorfast:running-background-jobs` | Durable background jobs and email with River, on Postgres and SQLite |
 
 More to follow.
 
@@ -35,6 +36,13 @@ skills/
     SKILL.md            overview, conventions, checklist
     references/
       implementation.md complete working code
+  running-background-jobs/
+    SKILL.md            concepts, retry rules, checklist
+    references/
+      setup.md          dependencies, the jobs package, start and stop
+      enqueue.md        adding a job in the same transaction
+      email-worker.md   the email worker, invitations and the sweep
+      testing.md        tests on Postgres and SQLite
 ```
 
 Skills use progressive disclosure: `SKILL.md` carries the concepts and the
@@ -99,6 +107,9 @@ Run the tests with:
 ```bash
 go test ./...
 ```
+
+The example under `examples/todo` is its own Go module, so that command does not
+run its tests. Run them with `cd examples/todo && go test ./...`.
 
 SQLite runs with no setup. Postgres tests skip unless a database is
 available: `docker compose up -d postgres`, then set
