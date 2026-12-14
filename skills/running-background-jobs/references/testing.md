@@ -34,8 +34,8 @@ Postgres subtest is named `.../postgres`, so CI can fail on a skip.
 - **A job stopped by shutdown goes back to `available`**
   (`TestStopCancelsJobsAfterTheLimit`). River gives the try back only when the
   worker's error holds the context's error. `TestShutdownGivesTheTryBack` uses
-  a `Sender` that returns its own error, as `net/smtp` does, and checks that
-  the job is back at attempt 0 with no errors.
+  a `Sender` that returns its own error, not `ctx.Err()`, after ctx ends, and
+  checks that the job is back at attempt 0 with no errors.
 - **A deleted recipient cancels the job** on its first try, with nothing sent
   (`TestMissingRecipientCancels`).
 - **The last try** is tested by setting a job's attempt to 11 through River's
@@ -548,8 +548,8 @@ func TestMissingRecipientCancels(t *testing.T) {
 	})
 }
 
-// stopSender waits for its context to end, then returns its own error, as a
-// Sender on net/smtp does when the app closes the connection to stop a send.
+// stopSender waits for its context to end, then returns its own error, not
+// ctx.Err(), as a Sender may after ctx ends.
 type stopSender struct{ started chan struct{} }
 
 func (s stopSender) Send(ctx context.Context, _ jobs.Message) error {

@@ -140,7 +140,8 @@ retried 12 times for nothing.
 
 When `ctx` ends during `Send`, `deliver` joins `ctx.Err()` to the `Sender`'s
 error. On shutdown, River gives the try back only if the error holds the
-context's error, and a `Sender` on `net/smtp` returns its own error instead.
+context's error, and a `Sender` may return its own error, not `ctx.Err()`,
+after ctx ends.
 
 The failure reason stored in `failure_reason` is `err.Error()`. For a
 `textproto.Error` that quotes the text: `550 "no such user"`.
