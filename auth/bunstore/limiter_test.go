@@ -2,6 +2,7 @@ package bunstore_test
 
 import (
 	"bytes"
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"errors"
@@ -249,6 +250,34 @@ func TestLimiterFractionalRefill(t *testing.T) {
 		clock.t = clock.t.Add(30 * time.Second)
 		if got := allowN(t, l, "t:a", 10); got != 1 {
 			t.Fatalf("allowed %d after 30 s more, want 1", got)
+		}
+	})
+}
+
+func TestNewLimiterSubMicrosecondInterval(t *testing.T) {
+	_, err := bunstore.NewLimiter(nil, limiterSecret,
+		bunstore.WithLimiterBudget("t:", sulis.Budget{Burst: 3, Interval: 500 * time.Nanosecond}))
+	if err == nil {
+		t.Fatal("NewLimiter accepted a sub-microsecond interval")
+	}
+	if _, err := bunstore.NewLimiter(nil, limiterSecret,
+		bunstore.WithLimiterBudget("t:", sulis.Budget{Burst: 3, Interval: time.Microsecond})); err != nil {
+		t.Fatalf("1µs interval refused: %v", err)
+	}
+}
+
+func TestLimiterOnKeepsBudget(t *testing.T) {
+	testdb.Each(t, func(t *testing.T, db *bun.DB) {
+		clock := &fakeClock{t: limiterT0}
+		l := newTestLimiter(t, db, clock, testBudget)
+		err := db.RunInTx(t.Context(), nil, func(ctx context.Context, tx bun.Tx) error {
+			if n := allowN(t, l.On(tx), "t:on", 10); n != 3 {
+				t.Fatalf("allowed %d on tx, want the budget of 3", n)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
 		}
 	})
 }

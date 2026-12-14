@@ -23,6 +23,7 @@ type Limiter struct {
 	secret  []byte
 	budgets sulis.Budgets
 	now     func() time.Time
+	err     error // first invalid option, reported by NewLimiter
 }
 
 // LimiterOption configures a Limiter.
@@ -31,7 +32,12 @@ type LimiterOption func(*Limiter)
 // WithLimiterBudget sets the budget for keys carrying prefix, adding to or
 // replacing sulis's defaults. The longest matching prefix wins.
 func WithLimiterBudget(prefix string, b sulis.Budget) LimiterOption {
-	return func(l *Limiter) { l.budgets = l.budgets.With(prefix, b) }
+	return func(l *Limiter) {
+		if b.Interval > 0 && b.Interval.Microseconds() == 0 && l.err == nil {
+			l.err = fmt.Errorf("bunstore: limiter budget %q has interval %s, want at least 1µs", prefix, b.Interval)
+		}
+		l.budgets = l.budgets.With(prefix, b)
+	}
 }
 
 // NewLimiter returns a Limiter on db with sulis's default budgets. secret keys
@@ -49,7 +55,18 @@ func NewLimiter(db bun.IDB, secret []byte, opts ...LimiterOption) (*Limiter, err
 	for _, opt := range opts {
 		opt(l)
 	}
+	if l.err != nil {
+		return nil, l.err
+	}
 	return l, nil
+}
+
+// On returns a copy of l, with the same secret, budgets and clock, that runs
+// its statements on db, for example a transaction.
+func (l *Limiter) On(db bun.IDB) *Limiter {
+	c := *l
+	c.db = db
+	return &c
 }
 
 // elapsedUS is the time since a row was last counted, or zero when now is
