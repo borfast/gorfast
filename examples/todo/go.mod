@@ -6,7 +6,7 @@ toolchain go1.27.3
 
 require (
 	github.com/borfast/gorfast v0.0.0
-	github.com/borfast/sulis v0.7.0
+	github.com/borfast/sulis v0.8.0
 	github.com/jackc/pgx/v5 v5.11.0
 	github.com/riverqueue/river v0.51.2
 	github.com/riverqueue/river/riverdriver v0.51.2
