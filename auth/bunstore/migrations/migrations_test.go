@@ -22,14 +22,14 @@ func TestApplyTwice(t *testing.T) {
 	})
 }
 
-// Apply on a database that has only 0001 must add the second-factor tables
-// and keep the existing rows.
+// Apply on a database that has only 0001 must add the later tables and keep
+// the existing rows.
 func TestApplyAfterOnly0001(t *testing.T) {
 	testdb.Each(t, func(t *testing.T, db *bun.DB) {
 		ctx := t.Context()
 		tables := []string{
 			"totp_credentials", "passkey_credentials", "passkey_challenges",
-			"recovery_code_sets", "recovery_codes",
+			"recovery_code_sets", "recovery_codes", "auth_rate_limit",
 		}
 		for _, name := range tables {
 			if _, err := db.ExecContext(ctx, "DROP TABLE "+name); err != nil {
